@@ -1,41 +1,42 @@
-# https://www.ajihuo.com/pycharm/4197.html
+"""Read the search postings stored in Parquet."""
+import heapq
+import os
+from pathlib import Path
+import re
 
-from pyspark import SparkConf, SparkContext 
-from pyspark.sql import SparkSession, SQLContext 
-import os, re, sys, math
+import pyarrow.dataset as ds
 
-spark = SparkSession.builder.master('local').appName('searchcall').getOrCreate()
-sc = spark.sparkContext
-sql = SQLContext(sc)
-tfidf_RDD = sql.read.parquet("tfidf-index").rdd.map(lambda x: (x['_2'],(x['_1'],x['_3'])))
-
-#You can also submit the job to a spark cluster, e.g.: 
-#spark = SparkSession.builder.master('spark://johnzhang10:7077').appName('searchcall').getOrCreate()
-#sc = spark.sparkContext 
-#sql = SQLContext(sc) 
-#Be careful, in case of spark cluster, the tf-idf index should be in an HDFS, e.g.: 
-#tfidf_RDD=sql.read.parquet(‘hdfs://johnzhang10:9000/output/tfidf_500m_index’)
-
-# parquet files are not compatible for ubuntu and windows system
+DEFAULT_INDEX = Path(__file__).resolve().parent.parent / "tfidf-index"
 
 
-def tokenize(s): 
-      return re.split("\\W+", s.lower())
+def words(text):
+    return re.findall(r"\w+", text.lower())
 
-def search(query, topN):
 
-        tokens = sc.parallelize(tokenize(query)).map(lambda x: (x, 1) ).collectAsMap()
-        print(tokens)
+def search(query, topN, *, index_path=None):
+    """Return the number of displayed hits and their (score, document) pairs."""
+    tokens = set(words(query))
+    if not tokens or topN <= 0:
+        return 0, []
 
-        bcTokens = sc.broadcast(tokens)
-        print(bcTokens)
+    path = Path(index_path or os.environ.get("MINISEARCH_INDEX_PATH", DEFAULT_INDEX))
+    index = ds.dataset(str(path), format="parquet")
+    columns = ("document", "term", "weight")
+    if not set(columns).issubset(index.schema.names):
+        # In the original Spark output _1 is the term and _2 the book.
+        columns = ("_2", "_1", "_3")
+    document_col, term_col, weight_col = columns
+    batches = index.to_batches(columns=list(columns), filter=ds.field(term_col).isin(sorted(tokens)))
 
-        joined_tfidf = tfidf_RDD.map(lambda x: (x[0], bcTokens.value.get(x[0], '-'), x[1]) ).filter(lambda x: x[1] != '-' ) 
-        print(joined_tfidf.take(10))
+    scores = {}
+    for batch in batches:
+        postings = [batch[name].to_pylist() for name in columns]
+        for document, _, weight in zip(*postings):
+            score, matched = scores.get(document, (0.0, 0))
+            scores[document] = (score + weight, matched + 1)
 
-        scount = joined_tfidf.map(lambda a: a[2]).aggregateByKey((0,0), (lambda acc, value: (acc[0] + value, acc[1] + 1)), (lambda acc1, acc2: (acc1[0] + acc2[0], acc1[1] + acc2[1])) ) 
-        print(scount.take(10))
-
-        scores = scount.map(lambda x: (x[1][0]*x[1][1]/len(tokens), x[0])).top(topN) ##sorted by top
-                   
-        return topN, scores
+    hits = heapq.nlargest(
+        topN,
+        ((score * matched / len(tokens), document) for document, (score, matched) in scores.items()),
+    )
+    return len(hits), hits

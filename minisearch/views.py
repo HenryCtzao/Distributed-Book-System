@@ -1,24 +1,18 @@
+"""Render the book search form and ranked results."""
 from django.shortcuts import render
-from .search_call import search
-def search_index(request):
 
-    results=[]
-    search_term=""
-    context={'results':{},'count':0,'search_term':'empty'}
-    if request.GET.get('keyword'):
-        search_term=request.GET['keyword']
-        results=search(query=search_term,topN=20)
-        print(results)
-        context={'results':results[1],'count':results[0],'search_term':search_term}
-    return render(request,'index.html',context)
-# Create your views here.
-def index(request):
-    results=[]
-    search_term=""
-    context={'results':{},'count':0,'search_term':'empty'}
-    if request.GET.get('keyword'):
-        search_term=request.GET['keyword']
-        results=search(query=search_term,topN=20)
-        print(results)
-        context={'results':results[1],'count':results[0],'search_term':search_term}
-    return render(request,'index.html',context)
+from .search_call import search
+
+
+def search_index(request):
+    keyword = request.GET.get("keyword", "").strip()
+    count, results = search(keyword, topN=20) if keyword else (0, [])
+    return render(
+        request,
+        "index.html",
+        {"results": results, "count": count, "search_term": keyword},
+    )
+
+
+index = search_index
+
